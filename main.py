@@ -24,10 +24,8 @@ from kivy.clock import Clock
 # VERİTABANI VE DOSYA SİSTEMİ
 # ============================================================
 if platform == 'android':
-    try:
-        from android.storage import app_storage_path
-        DATA_DIR = os.path.join(app_storage_path(), 'zdtodo_data')
-    except Exception:
+    DATA_DIR = os.path.join(os.environ.get('PYTHONPATH', '').split(':')[0], 'zdtodo_data')
+    if not os.path.exists(DATA_DIR):
         DATA_DIR = os.path.join(os.path.expanduser('~'), 'zdtodo_data')
 else:
     DATA_DIR = os.path.join(os.path.expanduser('~'), '.zdtodo_data')
@@ -952,29 +950,203 @@ class MainScreen(BoxLayout):
         content.add_widget(btn_kaydet)
         popup.open()
 
+    # ------------------------------------------------------------
+    # AYARLAR
+    # ------------------------------------------------------------
+    SURUM = "26.27.td.01"
+
     def ayarlar_popup(self, *args):
-        content = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(10))
-        popup = Popup(title="Ayarlar", content=content, size_hint=(0.8, 0.6))
-        def yedekle(*args):
-            yol = VeriYoneticisi.yedekle()
-            self.mesaj_popup("Başarılı", f"Yedek alındı:\n{os.path.basename(yol)}")
-        def geri_yukle(*args):
-            dosyalar = sorted([f for f in os.listdir(BACKUP_PATH) if f.endswith('.json')], reverse=True)
-            if not dosyalar:
-                self.mesaj_popup("Hata", "Yedek bulunamadı!")
-                return
-            son = os.path.join(BACKUP_PATH, dosyalar[0])
-            VeriYoneticisi.yedekten_geri_yukle(son)
-            self.kategorileri_yukle()
-            self.yapilacaklari_yukle()
-            self.mesaj_popup("Başarılı", "En son yedek geri yüklendi.")
-            popup.dismiss()
+        ensure_data_dir()
+        content = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(8))
+        popup = Popup(title="Ayarlar", content=content, size_hint=(0.95, 0.92))
+
+        # --- Üst butonlar ---
+        ust = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(8))
         btn_yedek = Button(text="Yedek Al (JSON)", bold=True)
+        btn_hak = Button(text="Hakkında", bold=True)
+        ust.add_widget(btn_yedek)
+        ust.add_widget(btn_hak)
+        content.add_widget(ust)
+
+        content.add_widget(Label(text="Yedekler (yeniden eskiye)", bold=True,
+                                 size_hint_y=None, height=dp(30), font_size='16sp'))
+
+        # --- Yedek listesi ---
+        sv = ScrollView(do_scroll_x=False)
+        liste = GridLayout(cols=1, spacing=dp(4), size_hint_y=None)
+        liste.bind(minimum_height=liste.setter('height'))
+        sv.add_widget(liste)
+        content.add_widget(sv)
+
+        lbl_sayac = Label(text="", size_hint_y=None, height=dp(28), font_size='14sp')
+        content.add_widget(lbl_sayac)
+
+        satir1 = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(8))
+        btn_hepsi = Button(text="Hepsini Seç", bold=True)
+        btn_yukle = Button(text="Geri Yükle", bold=True)
+        satir1.add_widget(btn_hepsi)
+        satir1.add_widget(btn_yukle)
+
+        satir2 = BoxLayout(size_hint_y=None, height=dp(50), spacing=dp(8))
+        btn_sil = Button(text="Sil", bold=True, background_color=[0.9, 0.3, 0.2, 1])
+        btn_kapat = Button(text="Kapat", bold=True)
+        satir2.add_widget(btn_sil)
+        satir2.add_widget(btn_kapat)
+        content.add_widget(satir1)
+        content.add_widget(satir2)
+
+        secimler = []  # (dosya_adi, CheckBox)
+
+        def secili_dosyalar():
+            return [d for d, c in secimler if c.active]
+
+        def sayac_guncelle(*a):
+            lbl_sayac.text = f"{len(secili_dosyalar())} / {len(secimler)} seçili"
+            btn_hepsi.text = ("Seçimi Kaldır"
+                              if secimler and all(c.active for _, c in secimler)
+                              else "Hepsini Seç")
+
+        def listeyi_doldur():
+            liste.clear_widgets()
+            secimler.clear()
+            # Tarihe göre yeniden eskiye sıralı
+            dosyalar = sorted(
+                [f for f in os.listdir(BACKUP_PATH)
+                 if f.startswith('yedek_') and f.endswith('.json')],
+                reverse=True)
+            if not dosyalar:
+                liste.add_widget(Label(text="Yedek bulunamadı!", size_hint_y=None,
+                                       height=dp(48)))
+            for dosya in dosyalar:
+                satir = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+                cb = CheckBox(size_hint_x=None, width=dp(48))
+                lbl = Label(text=self._yedek_tarih_metni(dosya), halign='left',
+                            valign='middle', font_size='16sp')
+                lbl.bind(size=lambda w, s: setattr(w, 'text_size', s))
+                # Yazıya dokununca da seçilsin
+                lbl.bind(on_touch_down=lambda w, t, c=cb: (
+                    setattr(c, 'active', not c.active) if w.collide_point(*t.pos) else None))
+                cb.bind(active=sayac_guncelle)
+                satir.add_widget(cb)
+                satir.add_widget(lbl)
+                liste.add_widget(satir)
+                secimler.append((dosya, cb))
+            sayac_guncelle()
+
+        def yedekle(*a):
+            yol = VeriYoneticisi.yedekle()
+            listeyi_doldur()
+            self.mesaj_popup("Başarılı", f"Yedek alındı:\n{os.path.basename(yol)}")
+
+        def hakkinda(*a):
+            popup.dismiss()
+            self.hakkinda_popup()
+
+        def hepsini_sec(*a):
+            hepsi_secili = bool(secimler) and all(c.active for _, c in secimler)
+            for _, c in secimler:
+                c.active = not hepsi_secili
+            sayac_guncelle()
+
+        def geri_yukle(*a):
+            sec = secili_dosyalar()
+            if len(sec) != 1:
+                self.mesaj_popup("Uyarı", "Geri yüklemek için tek bir yedek seçin!")
+                return
+            dosya = sec[0]
+
+            def onayli_yukle():
+                try:
+                    VeriYoneticisi.yedekten_geri_yukle(os.path.join(BACKUP_PATH, dosya))
+                except Exception as e:
+                    self.mesaj_popup("Hata", f"Geri yükleme başarısız:\n{e}")
+                    return
+                self.kategorileri_yukle()
+                self.yapilacaklari_yukle()
+                popup.dismiss()
+                self.mesaj_popup("Başarılı", "Seçilen yedek geri yüklendi.")
+
+            self.onay_popup(
+                "Geri Yükleme Onayı",
+                f"{self._yedek_tarih_metni(dosya)} tarihli yedek yüklenecek.\n"
+                "Mevcut tüm veriler silinip yerine yedek gelecek. Emin misiniz?",
+                onayli_yukle, evet_metin="Evet, Yükle",
+                renk=[0.2, 0.6, 0.8, 1])
+
+        def sil(*a):
+            sec = secili_dosyalar()
+            if not sec:
+                self.mesaj_popup("Uyarı", "Silmek için en az bir yedek seçin!")
+                return
+
+            def onayli_sil():
+                for d in sec:
+                    try:
+                        os.remove(os.path.join(BACKUP_PATH, d))
+                    except Exception:
+                        pass
+                listeyi_doldur()
+
+            self.onay_popup(
+                "Yedek Silme Onayı",
+                f"{len(sec)} yedek kalıcı olarak silinecek. Emin misiniz?",
+                onayli_sil, evet_metin="Evet, Sil",
+                renk=[0.9, 0.3, 0.2, 1])
+
         btn_yedek.bind(on_release=yedekle)
-        btn_geri = Button(text="Yedekten Geri Yükle", bold=True)
-        btn_geri.bind(on_release=geri_yukle)
-        content.add_widget(btn_yedek)
-        content.add_widget(btn_geri)
+        btn_hak.bind(on_release=hakkinda)
+        btn_hepsi.bind(on_release=hepsini_sec)
+        btn_yukle.bind(on_release=geri_yukle)
+        btn_sil.bind(on_release=sil)
+        btn_kapat.bind(on_release=popup.dismiss)
+
+        listeyi_doldur()
+        popup.open()
+
+    @staticmethod
+    def _yedek_tarih_metni(dosya_adi):
+        """yedek_20261220_201033.json -> 20.12.2026 20:10:33"""
+        try:
+            govde = dosya_adi[len('yedek_'):-len('.json')]
+            dt = datetime.strptime(govde, '%Y%m%d_%H%M%S')
+            return dt.strftime('%d.%m.%Y %H:%M:%S')
+        except Exception:
+            return dosya_adi
+
+    def onay_popup(self, baslik, metin, on_evet, evet_metin="Evet", renk=None):
+        content = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(10))
+        lbl = Label(text=metin, halign='center', valign='middle')
+        lbl.bind(size=lambda w, s: setattr(w, 'text_size', (s[0], None)))
+        content.add_widget(lbl)
+        popup = Popup(title=baslik, content=content, size_hint=(0.85, 0.4))
+        btn_layout = BoxLayout(spacing=dp(10), size_hint_y=None, height=dp(50))
+
+        def evet(*a):
+            popup.dismiss()
+            on_evet()
+
+        btn_evet = Button(text=evet_metin, bold=True,
+                          background_color=renk or [0.9, 0.3, 0.2, 1])
+        btn_evet.bind(on_release=evet)
+        btn_hayir = Button(text="Vazgeç", bold=True)
+        btn_hayir.bind(on_release=popup.dismiss)
+        btn_layout.add_widget(btn_evet)
+        btn_layout.add_widget(btn_hayir)
+        content.add_widget(btn_layout)
+        popup.open()
+
+    def hakkinda_popup(self, *args):
+        content = BoxLayout(orientation='vertical', padding=dp(10), spacing=dp(10))
+        metin = ("ZD TO DO\n\n"
+                 "Zeki Durmuş\n"
+                 "zekidrms@gmail.com\n\n"
+                 f"Sürüm: {self.SURUM}")
+        content.add_widget(Label(text=metin, halign='center', valign='middle',
+                                 font_size='18sp'))
+        popup = Popup(title="Hakkında", content=content, size_hint=(0.8, 0.45))
+        btn = Button(text="Tamam", size_hint_y=None, height=dp(50), bold=True)
+        btn.bind(on_release=popup.dismiss)
+        content.add_widget(btn)
         popup.open()
 
     def mesaj_popup(self, baslik, metin):
@@ -994,13 +1166,8 @@ class MainScreen(BoxLayout):
 
 class ZDTodoApp(App):
     def build(self):
-        try:
-            init_db()
-            return MainScreen()
-        except Exception:
-            import traceback
-            hata = traceback.format_exc()
-            return TextInput(text=hata, readonly=True, font_size=dp(12))
+        init_db()
+        return MainScreen()
 
 if __name__ == '__main__':
     ZDTodoApp().run()
